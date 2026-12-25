@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Row tracker</title>
+<style>
+body{margin:0;padding:12px;background:#fff;color:#000;font-family:system-ui,sans-serif;text-align:center}
+.v{font-size:22vw;font-weight:800;line-height:1.05;font-variant-numeric:tabular-nums}
+.s{font-size:12vw}
+section{border-bottom:3px solid #000;padding:6px 0}
+button{font-size:1.2rem;padding:14px 10px;margin:8px 4px;border:3px solid #000;border-radius:6px;background:#fff;color:#000}
+</style>
+<section><div class="v" id="spd">--</div>speed, m/s</section>
+<section><div class="v" id="hr">--</div>heart rate, bpm</section>
+<section><div class="v s" id="split">--</div>split per 500 m</section>
+<section><div class="v s" id="dist">0</div>metres<div class="v s" id="time">0:00</div>time</section>
+<button id="go">Start</button><button id="pair">Connect heart strap</button><button id="save">Save CSV</button>
+<p id="msg">Wait for a speed reading before you set off.</p>
+<script>
+const $=id=>document.getElementById(id);
+let on=false,start=0,last=0,dist=0,bpm=null,speed=null,fix=0,watch,lock,rows=[];
+const clock=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+const say=t=>$('msg').textContent=t;
+async function awake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){say('Set your screen timeout to the maximum.')}}
+document.addEventListener('visibilitychange',()=>{if(on&&!document.hidden)awake()});
+function gps(p){
+  const c=p.coords;
+  if(c.accuracy>25){say('Weak GPS signal');return}
+  speed=c.speed; fix=Date.now();
+  if(speed===null)return;
+  const dt=(p.timestamp-last)/1000;
+  if(on&&last&&dt<5&&speed>0.5)dist+=speed*dt;
+  last=p.timestamp;
+  say('GPS ready');
+  if(on)rows.push([new Date(p.timestamp).toISOString(),c.latitude,c.longitude,speed.toFixed(2),bpm??'',dist.toFixed(1)]);
+}
+watch=navigator.geolocation.watchPosition(gps,e=>say('GPS error: '+e.message),{enableHighAccuracy:true,maximumAge:0});
+setInterval(()=>{
+  const fresh=Date.now()-fix<4000&&speed!==null;
+  $('spd').textContent=fresh?speed.toFixed(1):'--';
+  $('split').textContent=fresh&&speed>0.5?clock(500/speed):'--';
+  $('hr').textContent=bpm??'--';
+  $('dist').textContent=Math.round(dist);
+  if(on)$('time').textContent=clock((Date.now()-start)/1000);
+},500);
+$('go').onclick=()=>{
+  on=!on;
+  if(on){start=Date.now();dist=0;rows=[];last=0;awake()}else if(lock)lock.release();
+  $('go').textContent=on?'Stop':'Start';
+};
+async function connect(dev){
+  const server=await dev.gatt.connect();
+  const svc=await server.getPrimaryService('heart_rate');
+  const ch=await svc.getCharacteristic('heart_rate_measurement');
+  ch.addEventListener('characteristicvaluechanged',e=>{
+    const v=e.target.value;
+    bpm=v.getUint8(0)&1?v.getUint16(1,true):v.getUint8(1);
+  });
+  await ch.startNotifications();
+}
+$('pair').onclick=async()=>{
+  try{
+    const dev=await navigator.bluetooth.requestDevice({filters:[{services:['heart_rate']}]});
+    dev.addEventListener('gattserverdisconnected',()=>{bpm=null;setTimeout(()=>connect(dev).catch(()=>say('Strap lost. Tap connect again.')),2000)});
+    await connect(dev); say('Heart strap connected');
+  }catch(e){say('Strap not connected: '+e.message)}
+};
+$('save').onclick=()=>{
+  const csv=['time,lat,lon,speed_ms,bpm,distance_m',...rows].join('\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+  a.download='row.csv'; a.click();
+};
+</script>
+</html>
